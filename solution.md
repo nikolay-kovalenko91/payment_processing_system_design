@@ -1,17 +1,4 @@
-# Payment Processing Platform — AWS Migration & Scale Solution
-
-## Executive Summary
-
-This document presents an architectural solution for migrating a payment processing platform from on-premises infrastructure to AWS, addressing 10x traffic growth, real-time fraud detection, and high-volume webhook processing requirements.
-
-**Key Constraints:**
-- Timeline: 6 months
-- Team: 4 backend engineers
-- Budget: Cost-optimized
-- Compliance: PCI DSS, EU data residency
-- Target SLA: 99.9% uptime
-
----
+# Payment Processing Platform - AWS Migration and System Design
 
 ## 1. Architecture Overview
 
@@ -19,13 +6,13 @@ This document presents an architectural solution for migrating a payment process
 
 | Area | Assumption | Rationale |
 |------|-----------|-----------|
-| **PCI DSS** | Tokenization via PSP (Stripe/Adyen) — no raw PAN storage | Full PCI Level 1 compliance requires $200K+/year and dedicated security team |
+| **PCI DSS** | Tokenization via PSP (Stripe/Adyen) - no raw PAN storage | Full PCI Level 1 compliance requires $200K+/year and dedicated security team |
 | **Fraud Data** | Limited labeled historical data | Current system uses "manual batch processing" |
-| **Webhooks** | Async acknowledgment acceptable (202 Accepted) | Industry standard for high-volume webhook processing |
-| **Traffic** | Gradual ramp-up with 3-5x peaks | Enterprise integrations don't switch 100% overnight |
-| **Database** | ~50-100GB current size | 2 years × 50K txn/day × ~1KB/txn |
-| **Migration** | Maintenance windows acceptable for non-critical paths | Zero-downtime for payment API only |
-| **DR Strategy** | Active-passive (not active-active) | Active-active requires complex conflict resolution |
+| **Webhooks** | Async acknowledgment acceptable (202 Accepted) | Industry standard |
+| **Traffic** | Gradual ramp-up with 3-5x peaks (Black Friday, etc.) |  |
+| **Database** | ~50-100GB current size | 2 years × 50K tx/day × ~1KB |
+| **Migration** | Maintenance windows acceptable for non-critical paths | Zero-downtime for payment API and webhooks |
+| **DR Strategy** | Active-passive | Active-active requires complex conflict resolution |
 
 ### 1.2 Problem Analysis — Current Bottlenecks
 
@@ -42,7 +29,7 @@ This document presents an architectural solution for migrating a payment process
 **Primary Region:** eu-central-1 (Frankfurt)  
 **DR Region:** eu-west-1 (Ireland)
 
-> Both regions are within the European Union, ensuring compliance with EU data residency requirements.
+Both regions are within the European Union, ensuring compliance with EU data residency requirements.
 
 ```mermaid
 graph TB
@@ -68,10 +55,11 @@ graph TB
             PS[Payment Service<br/>Auto-scale 3-30]
             MS[Merchant Service]
             WW[Webhook Workers<br/>Auto-scale]
+            NW[Notification Worker]
         end
 
         subgraph Fraud[Fraud Detection]
-            FD[AWS Fraud Detector<br/>< 100ms]
+            FD[AWS Fraud Detector]
         end
 
         subgraph Queue[Message Queues - SQS]
@@ -104,9 +92,11 @@ graph TB
     PS --> FD
     PS --> Aurora & Redis
     PS <--> PSP
+    PS --> SQS2 --> NW
     
     WW --> Aurora & S3
     SQS1 -.-> DLQ
+    SQS2 -.-> DLQ
     
     Aurora -.->|Replication| AuroraDR
     
@@ -120,7 +110,7 @@ graph TB
 | **Compute** | ECS Fargate | Serverless containers, auto-scaling, no EC2 management |
 | **Database** | Aurora PostgreSQL | PostgreSQL compatible, 5x throughput, Global Database for DR |
 | **Cache** | ElastiCache Redis | Sessions, rate limiting, idempotency keys |
-| **Queue** | SQS | Managed, scales to any volume, built-in DLQ |
+| **Queues** | SQS | Webhook Queue (inbound), Notification Queue (outbound email/SMS/webhooks), DLQ |
 | **Fraud Detection** | AWS Fraud Detector | Managed ML, <100ms latency, no ML expertise required |
 | **CDN/Edge** | CloudFront + WAF | DDoS protection, geo-blocking |
 
@@ -140,6 +130,7 @@ sequenceDiagram
     participant FD as Fraud Detector
     participant DB as Aurora DB
     participant PSP as PSP (Stripe)
+    participant NQ as Notification Queue
 
     C->>GW: POST /payments<br/>Idempotency-Key: uuid-123
     GW->>GW: Rate limit check
@@ -161,8 +152,11 @@ sequenceDiagram
     
     PS->>DB: UPDATE status = SUCCESS
     PS->>R: SET idempotency:uuid-123 (24h TTL)
+    PS->>NQ: Enqueue notification (async)
     
     PS-->>C: 200 OK + payment_id
+    
+    Note over NQ: Notification Worker sends<br/>email/SMS to customer,<br/>webhook to merchant
 ```
 
 **Key Patterns:**
@@ -411,8 +405,4 @@ Gradual migration without big-bang cutover.
 | Custom ML fraud model | 6+ months | Better accuracy with own data |
 | Rules Engine for fraud | 5+ months | Quick response to new patterns |
 | Multi-region active-active | 12+ months | Lower global latency |
-| Microservices decomposition | As team grows | Independent scaling |
-
----
-
-*Document Version: 2.0 | December 2024*
+| Further microservices decomposition | As team grows | Independent scaling |
